@@ -15,7 +15,9 @@ iPhone-App zum Podcast-Vertoner. Sie lädt die vertonten Kapitel einmal über da
 2. In der App oben rechts auf die Pfeile tippen und die angezeigte Adresse eintragen, z. B. `192.168.178.20:47822` (Port darf fehlen).
 3. „Synchronisieren“. Beim ersten Mal fragt iOS nach dem Zugriff aufs lokale Netzwerk: erlauben.
 
-Bereits geladene Kapitel werden beim nächsten Sync übersprungen, neu vertonte ersetzt, am Mac gelöschte auch auf dem iPhone entfernt.
+4. Unter „Versionen“ stehen alle Podcasts vom Mac (z. B. v3, v4). Mit „Hinzufügen“ landet eine Version auf dem iPhone.
+
+Mehrere Versionen liegen nebeneinander; in der Kapitelliste wechselst du oben über die Reiter. „Synchronisieren“ aktualisiert nur Versionen, die schon auf dem iPhone sind: bereits geladene Kapitel werden übersprungen, neu vertonte ersetzt. Eine Version, die es am Mac nicht mehr gibt, bleibt auf dem iPhone und ist als „nur auf dem iPhone“ markiert. Löschen geht über den Papierkorb unter „Versionen“ oder lange auf den Reiter drücken. Abgleich über `GET /api/podcasts`; ältere Vertoner ohne diesen Endpunkt werden über `/api/scripts` als eine Version geladen.
 
 ## Aufs eigene iPhone installieren (kostenlose Apple-ID)
 

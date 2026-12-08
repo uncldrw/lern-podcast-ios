@@ -5,12 +5,16 @@ struct LibraryView: View {
     @Environment(Player.self) private var player
     @State private var showPlayer = false
     @State private var showSync = false
+    @State private var deleting: Podcast?
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Theme.bg.ignoresSafeArea()
             VStack(spacing: 0) {
                 header
+                if library.podcasts.count > 1 {
+                    switcher
+                }
                 if library.chapters.isEmpty {
                     empty
                 } else {
@@ -34,6 +38,55 @@ struct LibraryView: View {
         .onAppear {
             if library.chapters.isEmpty { showSync = true }
         }
+        .confirmationDialog(
+            "„\(deleting?.title ?? "")“ vom iPhone löschen?",
+            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Löschen", role: .destructive) {
+                guard let p = deleting else { return }
+                if player.current?.podcast == p.id { player.stop() }
+                library.remove(p.id)
+                deleting = nil
+            }
+            Button("Abbrechen", role: .cancel) { deleting = nil }
+        } message: {
+            Text("Audio, Manuskript und Hörfortschritt dieser Version werden entfernt. Du kannst sie später erneut vom Mac laden.")
+        }
+    }
+
+    private var switcher: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(library.podcasts) { p in
+                    let on = p.id == library.selectedID
+                    Button {
+                        withAnimation(.snappy(duration: 0.25)) { library.selectedID = p.id }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(p.title)
+                                .font(.system(size: 15, weight: .semibold))
+                            Text("\(p.chapters.count)")
+                                .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                                .opacity(0.6)
+                        }
+                        .foregroundStyle(on ? Theme.onAccent : Theme.ink)
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
+                        .background(Capsule().fill(on ? Theme.accent : Theme.surface))
+                    }
+                    .buttonStyle(PressableStyle())
+                    .contextMenu {
+                        Button(role: .destructive) { deleting = p } label: {
+                            Label("Vom iPhone löschen", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+        .scrollIndicators(.hidden)
+        .padding(.bottom, 10)
     }
 
     private var header: some View {
@@ -65,8 +118,9 @@ struct LibraryView: View {
     private var subtitle: String {
         let n = library.chapters.count
         let total = library.chapters.reduce(0) { $0 + $1.duration }
-        guard n > 0 else { return "LF1 Mediengestaltung · noch leer" }
-        return "LF1 Mediengestaltung · \(n) Kapitel · \(Int((total / 60).rounded())) Min."
+        let name = library.selected?.title ?? "LF1 Mediengestaltung"
+        guard n > 0 else { return "\(name) · noch leer" }
+        return "\(name) · \(n) Kapitel · \(Int((total / 60).rounded())) Min."
     }
 
     private var empty: some View {

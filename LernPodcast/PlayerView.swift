@@ -47,7 +47,7 @@ struct PlayerView: View {
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
                 if let i = player.index {
-                    Text("Kapitel \(i + 1) von \(library.chapters.count)")
+                    Text("Kapitel \(i + 1) von \(player.queue.count)")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.muted)
                 }

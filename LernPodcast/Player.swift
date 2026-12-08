@@ -44,9 +44,10 @@ final class Player {
         }
     }
 
-    var index: Int? { library.index(of: current?.id) }
+    var index: Int? { library.index(of: current) }
+    var queue: [Chapter] { library.siblings(of: current) }
     var hasPrevious: Bool { (index ?? 0) > 0 }
-    var hasNext: Bool { index.map { $0 + 1 < library.chapters.count } ?? false }
+    var hasNext: Bool { index.map { $0 + 1 < queue.count } ?? false }
     var position: Position? { lyrics?.locate(time) }
 
     func load(_ chapter: Chapter, autoplay: Bool, at start: Double? = nil) {
@@ -55,18 +56,18 @@ final class Player {
             library.setFinished(chapter.id, false)
             library.setPosition(chapter.id, 0)
         }
-        let item = AVPlayerItem(url: library.audioURL(chapter.id))
+        let item = AVPlayerItem(url: library.audioURL(chapter))
         item.audioTimePitchAlgorithm = .timeDomain
         player.replaceCurrentItem(with: item)
         current = chapter
-        lyrics = library.lyrics(for: chapter.id)
+        lyrics = library.lyrics(for: chapter)
         duration = chapter.duration
         UserDefaults.standard.set(chapter.id, forKey: "current")
         if let end = endObserver { NotificationCenter.default.removeObserver(end) }
         endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.finishedChapter() }
         }
-        let t = start ?? library.resumePoint(chapter.id)
+        let t = start ?? library.resumePoint(chapter)
         time = t
         player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         Task { [weak self] in
@@ -117,13 +118,24 @@ final class Player {
     }
 
     func next() {
-        guard let i = index, i + 1 < library.chapters.count else { return }
-        load(library.chapters[i + 1], autoplay: isPlaying)
+        guard let i = index, i + 1 < queue.count else { return }
+        load(queue[i + 1], autoplay: isPlaying)
     }
 
     func previous() {
         guard let i = index, i > 0 else { return }
-        load(library.chapters[i - 1], autoplay: isPlaying)
+        load(queue[i - 1], autoplay: isPlaying)
+    }
+
+    func stop() {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        current = nil
+        lyrics = nil
+        time = 0
+        duration = 0
+        UserDefaults.standard.removeObject(forKey: "current")
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
     func savePosition() {
@@ -138,8 +150,8 @@ final class Player {
         time = 0
         library.setPosition(ch.id, 0)
         library.setFinished(ch.id, true)
-        if let i = index, i + 1 < library.chapters.count {
-            load(library.chapters[i + 1], autoplay: true)
+        if let i = index, i + 1 < queue.count {
+            load(queue[i + 1], autoplay: true)
         } else {
             player.pause()
             time = 0
@@ -201,7 +213,7 @@ final class Player {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: ch.title,
             MPMediaItemPropertyArtist: "LF1 Lern-Podcast",
-            MPMediaItemPropertyAlbumTitle: "Mediengestaltung",
+            MPMediaItemPropertyAlbumTitle: library.podcast(ch.podcast)?.title ?? "Mediengestaltung",
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: time,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(rate) : 0,
@@ -210,7 +222,7 @@ final class Player {
         ]
         if let i = index {
             info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = i
-            info[MPNowPlayingInfoPropertyPlaybackQueueCount] = library.chapters.count
+            info[MPNowPlayingInfoPropertyPlaybackQueueCount] = queue.count
         }
         if let art = Self.artwork { info[MPMediaItemPropertyArtwork] = art }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info

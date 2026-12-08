@@ -2,7 +2,9 @@ import SwiftUI
 
 struct SyncView: View {
     @Environment(Library.self) private var library
+    @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
+    @State private var deleting: Podcast?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -88,8 +90,12 @@ struct SyncView: View {
                         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.danger.opacity(0.1)))
                 }
 
+                if !rows.isEmpty {
+                    podcastList
+                }
+
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Danach brauchst du den Mac nicht mehr. Die Kapitel liegen auf dem iPhone und laufen offline. Synchronisiere nur erneut, wenn am Mac neue Kapitel vertont wurden; schon geladene werden dann übersprungen.")
+                    Text("Danach brauchst du den Mac nicht mehr. Die Kapitel liegen auf dem iPhone und laufen offline. Synchronisieren aktualisiert alle Versionen, die schon auf dem iPhone sind; schon geladene Kapitel werden übersprungen. Neue Versionen vom Mac fügst du in der Liste hinzu, ältere bleiben erhalten.")
                     if let last = library.lastSync {
                         Text("Zuletzt synchronisiert: \(last.formatted(date: .abbreviated, time: .shortened))")
                     }
@@ -102,12 +108,96 @@ struct SyncView: View {
         .scrollDismissesKeyboard(.interactively)
         .background(Theme.bg)
         .onChange(of: library.syncing) { was, now in
-            if was && !now && library.syncError == nil && !library.chapters.isEmpty {
+            if was && !now && library.syncError == nil && !library.chapters.isEmpty
+                && library.remote.allSatisfy({ library.podcast($0.id) != nil }) {
                 Task {
                     try? await Task.sleep(for: .seconds(1.2))
                     dismiss()
                 }
             }
+        }
+    }
+
+    private struct Row: Identifiable {
+        let id: String
+        let title: String
+        let detail: String
+        let local: Podcast?
+        let onMac: Bool
+    }
+
+    private var rows: [Row] {
+        var out: [Row] = []
+        for r in library.remote {
+            let l = library.podcast(r.id)
+            out.append(Row(id: r.id, title: r.title, detail: "\(r.playable.count) Kapitel · \(Int((r.duration / 60).rounded())) Min.", local: l, onMac: true))
+        }
+        for p in library.podcasts where !out.contains(where: { $0.id == p.id }) {
+            out.append(Row(id: p.id, title: p.title, detail: "\(p.chapters.count) Kapitel · \(Int((p.duration / 60).rounded())) Min.", local: p, onMac: false))
+        }
+        return out
+    }
+
+    private var podcastList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Versionen")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(row.title)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(Theme.ink)
+                            Text(row.local == nil ? row.detail : (row.onMac ? "\(row.detail) · auf dem iPhone" : "\(row.detail) · nur auf dem iPhone"))
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.muted)
+                        }
+                        Spacer(minLength: 0)
+                        if let local = row.local {
+                            IconButton(symbol: "trash", size: 15, frame: 36) { deleting = local }
+                                .foregroundStyle(Theme.muted)
+                                .accessibilityLabel("Vom iPhone löschen")
+                        } else {
+                            Button {
+                                Task { await library.add(row.id) }
+                            } label: {
+                                Text("Hinzufügen")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Theme.onAccent)
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 34)
+                                    .background(Capsule().fill(Theme.accent))
+                            }
+                            .buttonStyle(PressableStyle())
+                            .disabled(library.syncing)
+                            .opacity(library.syncing ? 0.5 : 1)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    if i + 1 < rows.count {
+                        Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, 16)
+                    }
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.surface))
+        }
+        .confirmationDialog(
+            "„\(deleting?.title ?? "")“ vom iPhone löschen?",
+            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Löschen", role: .destructive) {
+                guard let p = deleting else { return }
+                if player.current?.podcast == p.id { player.stop() }
+                library.remove(p.id)
+                deleting = nil
+            }
+            Button("Abbrechen", role: .cancel) { deleting = nil }
+        } message: {
+            Text("Audio, Manuskript und Hörfortschritt dieser Version werden entfernt.")
         }
     }
 
@@ -127,6 +217,6 @@ struct SyncView: View {
 
     private func start() {
         focused = false
-        Task { await library.sync() }
+        Task { await library.refresh() }
     }
 }

@@ -2,14 +2,25 @@ import Foundation
 import Observation
 
 struct Chapter: Codable, Identifiable, Hashable {
-    let id: String
+    let podcast: String
+    let slug: String
     var title: String
     var duration: Double
     var audioVersion: String
     var lyricsVersion: String?
+
+    var id: String { "\(podcast)/\(slug)" }
 }
 
-private struct RemoteOverview: Decodable {
+struct Podcast: Codable, Identifiable, Hashable {
+    let id: String
+    var title: String
+    var chapters: [Chapter]
+
+    var duration: Double { chapters.reduce(0) { $0 + $1.duration } }
+}
+
+struct RemotePodcast: Decodable, Identifiable {
     struct Entry: Decodable {
         let id: String
         let title: String
@@ -17,15 +28,40 @@ private struct RemoteOverview: Decodable {
         let audio: String?
         let lyrics: String?
     }
+    let id: String
+    let title: String
     let scripts: [Entry]
+
+    var playable: [Entry] { scripts.filter { $0.audio != nil } }
+    var duration: Double { playable.reduce(0) { $0 + ($1.duration ?? 0) } }
+}
+
+private struct RemoteList: Decodable {
+    let podcasts: [RemotePodcast]
+}
+
+private struct RemoteScripts: Decodable {
+    let scripts: [RemotePodcast.Entry]
+}
+
+private struct LegacyChapter: Decodable {
+    let id: String
+    let title: String
+    let duration: Double
+    let audioVersion: String
+    let lyricsVersion: String?
 }
 
 @Observable
 @MainActor
 final class Library {
-    private(set) var chapters: [Chapter] = []
+    private(set) var podcasts: [Podcast] = []
+    private(set) var remote: [RemotePodcast] = []
     private(set) var positions: [String: Double]
     private(set) var finished: Set<String>
+    var selectedID: String? {
+        didSet { defaults.set(selectedID, forKey: "podcast") }
+    }
     var server: String {
         didSet { defaults.set(server, forKey: "server") }
     }
@@ -38,33 +74,59 @@ final class Library {
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var lyricsCache: [String: Lyrics] = [:]
 
-    static let folder = URL.documentsDirectory.appending(path: "Kapitel", directoryHint: .isDirectory)
-    private static let manifest = folder.appending(path: "kapitel.json")
+    static let root = URL.documentsDirectory.appending(path: "Podcasts", directoryHint: .isDirectory)
+    private static let manifest = root.appending(path: "podcasts.json")
+    private static let legacyFolder = URL.documentsDirectory.appending(path: "Kapitel", directoryHint: .isDirectory)
 
     init() {
         server = defaults.string(forKey: "server") ?? ""
         positions = defaults.dictionary(forKey: "positions") as? [String: Double] ?? [:]
         finished = Set(defaults.stringArray(forKey: "finished") ?? [])
         lastSync = defaults.object(forKey: "lastSync") as? Date
+        selectedID = defaults.string(forKey: "podcast")
+        migrateLegacy()
         if let data = try? Data(contentsOf: Self.manifest),
-           let list = try? JSONDecoder().decode([Chapter].self, from: data) {
-            chapters = list.filter { FileManager.default.fileExists(atPath: audioURL($0.id).path) }
+           let list = try? JSONDecoder().decode([Podcast].self, from: data) {
+            podcasts = list.map { p in
+                var p = p
+                p.chapters = p.chapters.filter { FileManager.default.fileExists(atPath: audioURL($0).path) }
+                return p
+            }
         }
+        if selected == nil { selectedID = podcasts.first?.id }
     }
 
-    func audioURL(_ id: String) -> URL { Self.folder.appending(path: "\(id).wav") }
-    func lyricsURL(_ id: String) -> URL { Self.folder.appending(path: "\(id).json") }
+    var selected: Podcast? { podcasts.first { $0.id == selectedID } }
+    var chapters: [Chapter] { selected?.chapters ?? [] }
 
-    func chapter(_ id: String?) -> Chapter? { chapters.first { $0.id == id } }
+    func folder(_ podcast: String) -> URL { Self.root.appending(path: Self.safe(podcast), directoryHint: .isDirectory) }
+    func audioURL(_ ch: Chapter) -> URL { folder(ch.podcast).appending(path: "\(Self.safe(ch.slug)).wav") }
+    func lyricsURL(_ ch: Chapter) -> URL { folder(ch.podcast).appending(path: "\(Self.safe(ch.slug)).json") }
 
-    func index(of id: String?) -> Int? { chapters.firstIndex { $0.id == id } }
+    private static func safe(_ s: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        let cleaned = String(s.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" })
+        return cleaned.isEmpty || cleaned.hasPrefix(".") ? "_" + cleaned : cleaned
+    }
 
-    func lyrics(for id: String) -> Lyrics? {
-        if let l = lyricsCache[id] { return l }
-        guard let data = try? Data(contentsOf: lyricsURL(id)),
+    func chapter(_ id: String?) -> Chapter? {
+        guard let id else { return nil }
+        for p in podcasts { if let c = p.chapters.first(where: { $0.id == id }) { return c } }
+        return nil
+    }
+
+    func podcast(_ id: String?) -> Podcast? { podcasts.first { $0.id == id } }
+
+    func siblings(of ch: Chapter?) -> [Chapter] { podcast(ch?.podcast)?.chapters ?? [] }
+
+    func index(of ch: Chapter?) -> Int? { siblings(of: ch).firstIndex { $0.id == ch?.id } }
+
+    func lyrics(for ch: Chapter) -> Lyrics? {
+        if let l = lyricsCache[ch.id] { return l }
+        guard let data = try? Data(contentsOf: lyricsURL(ch)),
               let file = try? JSONDecoder().decode(LyricsFile.self, from: data) else { return nil }
         let l = Lyrics(file: file)
-        lyricsCache[id] = l
+        lyricsCache[ch.id] = l
         return l
     }
 
@@ -78,15 +140,68 @@ final class Library {
         defaults.set(Array(finished), forKey: "finished")
     }
 
-    func resumePoint(_ id: String) -> Double {
-        guard let saved = positions[id], saved > 0.5 else { return 0 }
-        return lyrics(for: id)?.lineStart(at: saved) ?? max(0, saved - 2)
+    func resumePoint(_ ch: Chapter) -> Double {
+        guard let saved = positions[ch.id], saved > 0.5 else { return 0 }
+        return lyrics(for: ch)?.lineStart(at: saved) ?? max(0, saved - 2)
     }
 
     func progress(_ chapter: Chapter) -> Double {
         if finished.contains(chapter.id) { return 1 }
         guard chapter.duration > 0 else { return 0 }
         return min(1, (positions[chapter.id] ?? 0) / chapter.duration)
+    }
+
+    func remove(_ id: String) {
+        guard let p = podcast(id) else { return }
+        try? FileManager.default.removeItem(at: folder(id))
+        for c in p.chapters {
+            positions[c.id] = nil
+            finished.remove(c.id)
+            lyricsCache[c.id] = nil
+        }
+        defaults.set(positions, forKey: "positions")
+        defaults.set(Array(finished), forKey: "finished")
+        podcasts.removeAll { $0.id == id }
+        if selectedID == id { selectedID = podcasts.first?.id }
+        saveManifest()
+    }
+
+    private func saveManifest() {
+        try? FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(podcasts).write(to: Self.manifest, options: .atomic)
+    }
+
+    private func migrateLegacy() {
+        let fm = FileManager.default
+        let old = Self.legacyFolder.appending(path: "kapitel.json")
+        guard !fm.fileExists(atPath: Self.manifest.path),
+              let data = try? Data(contentsOf: old),
+              let list = try? JSONDecoder().decode([LegacyChapter].self, from: data) else { return }
+        let pid = "v2"
+        try? fm.createDirectory(at: Self.root, withIntermediateDirectories: true)
+        try? fm.removeItem(at: folder(pid))
+        guard (try? fm.moveItem(at: Self.legacyFolder, to: folder(pid))) != nil else { return }
+        try? fm.removeItem(at: folder(pid).appending(path: "kapitel.json"))
+        var chapters: [Chapter] = []
+        for c in list {
+            let ch = Chapter(podcast: pid, slug: c.id, title: c.title, duration: c.duration, audioVersion: c.audioVersion, lyricsVersion: c.lyricsVersion)
+            let src = folder(pid)
+            if Self.safe(c.id) != c.id {
+                try? fm.moveItem(at: src.appending(path: "\(c.id).wav"), to: audioURL(ch))
+                try? fm.moveItem(at: src.appending(path: "\(c.id).json"), to: lyricsURL(ch))
+            }
+            chapters.append(ch)
+            if let p = positions.removeValue(forKey: c.id) { positions[ch.id] = p }
+            if finished.remove(c.id) != nil { finished.insert(ch.id) }
+        }
+        if let cur = defaults.string(forKey: "current"), list.contains(where: { $0.id == cur }) {
+            defaults.set("\(pid)/\(cur)", forKey: "current")
+        }
+        defaults.set(positions, forKey: "positions")
+        defaults.set(Array(finished), forKey: "finished")
+        podcasts = [Podcast(id: pid, title: "Version 2", chapters: chapters)]
+        selectedID = pid
+        saveManifest()
     }
 
     static func baseURL(_ raw: String) -> URL? {
@@ -101,7 +216,37 @@ final class Library {
         return c.url
     }
 
-    func sync() async {
+    func refresh() async {
+        await run { base, session in
+            let list = try await self.fetchList(base, session)
+            self.remote = list
+            var targets = list.filter { r in self.podcast(r.id) != nil }
+            if self.podcasts.isEmpty, list.count == 1 { targets = list }
+            var loaded = 0
+            for r in targets { loaded += try await self.download(r, base: base, session: session) }
+            let fresh = list.filter { self.podcast($0.id) == nil }.count
+            var parts: [String] = []
+            if list.isEmpty {
+                parts.append("Auf dem Mac ist noch nichts vertont.")
+            } else if !targets.isEmpty {
+                parts.append(loaded == 0 ? "Alles aktuell." : "\(loaded) Kapitel geladen.")
+            }
+            if fresh == 1 { parts.append("1 weitere Version kann unten hinzugefügt werden.") }
+            if fresh > 1 { parts.append("\(fresh) weitere Versionen können unten hinzugefügt werden.") }
+            return parts.joined(separator: " ")
+        }
+    }
+
+    func add(_ id: String) async {
+        guard let r = remote.first(where: { $0.id == id }) else { return }
+        await run { base, session in
+            let n = try await self.download(r, base: base, session: session)
+            self.selectedID = r.id
+            return "„\(r.title)“ ist offline verfügbar (\(n) Kapitel geladen)."
+        }
+    }
+
+    private func run(_ work: @escaping (URL, URLSession) async throws -> String) async {
         guard !syncing else { return }
         guard let base = Self.baseURL(server) else {
             syncError = "Bitte die Adresse vom Mac eintragen, zum Beispiel 192.168.178.20:47822."
@@ -120,71 +265,100 @@ final class Library {
         let session = URLSession(configuration: config)
 
         do {
-            let (data, response) = try await session.data(from: base.appending(path: "api/scripts"))
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SyncError.badResponse }
-            let remote = try JSONDecoder().decode(RemoteOverview.self, from: data).scripts.filter { $0.audio != nil }
-            try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-
-            let todo = remote.filter { r in
-                let local = chapter(r.id)
-                return local?.audioVersion != r.audio || !FileManager.default.fileExists(atPath: audioURL(r.id).path)
-            }
-            var result: [Chapter] = []
-            var done = 0
-            for r in remote {
-                guard let audio = r.audio, let audioRemote = URL(string: audio, relativeTo: base)?.absoluteURL else { continue }
-                var ch = chapter(r.id) ?? Chapter(id: r.id, title: r.title, duration: r.duration ?? 0, audioVersion: "", lyricsVersion: nil)
-                ch.title = r.title
-                if todo.contains(where: { $0.id == r.id }) {
-                    syncStatus = "Lade „\(r.title)“ (\(done + 1) von \(todo.count))"
-                    let base = Double(done) / Double(todo.count)
-                    let step = 1 / Double(todo.count)
-                    try await download(audioRemote, to: audioURL(r.id), session: session) { [weak self] f in
-                        Task { @MainActor in self?.syncProgress = base + step * f }
-                    }
-                    ch.audioVersion = audio
-                    ch.duration = r.duration ?? ch.duration
-                    done += 1
-                    syncProgress = Double(done) / Double(todo.count)
-                }
-                if let lyrics = r.lyrics, let url = URL(string: lyrics, relativeTo: base)?.absoluteURL {
-                    if ch.lyricsVersion != lyrics || !FileManager.default.fileExists(atPath: lyricsURL(r.id).path) {
-                        let (json, resp) = try await session.data(from: url)
-                        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw SyncError.badResponse }
-                        try json.write(to: lyricsURL(r.id), options: .atomic)
-                        ch.lyricsVersion = lyrics
-                        lyricsCache[r.id] = nil
-                    }
-                } else {
-                    try? FileManager.default.removeItem(at: lyricsURL(r.id))
-                    ch.lyricsVersion = nil
-                    lyricsCache[r.id] = nil
-                }
-                if let d = lyrics(for: r.id)?.duration, d > 0 { ch.duration = d }
-                result.append(ch)
-            }
-
-            let keep = Set(result.map(\.id))
-            for old in chapters where !keep.contains(old.id) {
-                try? FileManager.default.removeItem(at: audioURL(old.id))
-                try? FileManager.default.removeItem(at: lyricsURL(old.id))
-                lyricsCache[old.id] = nil
-            }
-            chapters = result
-            try JSONEncoder().encode(result).write(to: Self.manifest, options: .atomic)
+            let message = try await work(base, session)
             lastSync = Date()
             defaults.set(lastSync, forKey: "lastSync")
             syncProgress = 1
-            syncStatus = todo.isEmpty
-                ? "Alles aktuell, \(result.count) Kapitel offline verfügbar."
-                : "Fertig: \(todo.count) Kapitel geladen, \(result.count) offline verfügbar."
+            syncStatus = message
         } catch {
             syncStatus = nil
             syncError = Self.describe(error)
         }
     }
 
-    private func download(_ url: URL, to target: URL, session: URLSession, progress: @escaping @Sendable (Double) -> Void) async throws {
+    private func fetchList(_ base: URL, _ session: URLSession) async throws -> [RemotePodcast] {
+        let (data, response) = try await session.data(from: base.appending(path: "api/podcasts"))
+        let code = (response as? HTTPURLResponse)?.statusCode
+        if code == 200 {
+            return try JSONDecoder().decode(RemoteList.self, from: data).podcasts.filter { !$0.playable.isEmpty }
+        }
+        guard code == 404 || code == 405 else { throw SyncError.badResponse }
+        let (old, resp) = try await session.data(from: base.appending(path: "api/scripts"))
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw SyncError.badResponse }
+        let scripts = try JSONDecoder().decode(RemoteScripts.self, from: old).scripts
+        let p = RemotePodcast(id: "standard", title: "Podcast vom Mac", scripts: scripts)
+        return p.playable.isEmpty ? [] : [p]
+    }
+
+    private func download(_ r: RemotePodcast, base: URL, session: URLSession) async throws -> Int {
+        try FileManager.default.createDirectory(at: folder(r.id), withIntermediateDirectories: true)
+        let existing = podcast(r.id)
+        func local(_ slug: String) -> Chapter? { existing?.chapters.first { $0.slug == slug } }
+        let entries = r.playable
+        func slug(_ e: RemotePodcast.Entry) -> String {
+            e.id.hasPrefix(r.id + ".") ? String(e.id.dropFirst(r.id.count + 1)) : e.id
+        }
+        let todo = entries.filter { e in
+            guard let l = local(slug(e)) else { return true }
+            return l.audioVersion != e.audio || !FileManager.default.fileExists(atPath: audioURL(l).path)
+        }
+        var result: [Chapter] = []
+        var done = 0
+        syncProgress = 0
+        for e in r.scripts {
+            guard let audio = e.audio, let audioRemote = URL(string: audio, relativeTo: base)?.absoluteURL else {
+                if let l = local(slug(e)) { result.append(l) }
+                continue
+            }
+            var ch = local(slug(e)) ?? Chapter(podcast: r.id, slug: slug(e), title: e.title, duration: e.duration ?? 0, audioVersion: "", lyricsVersion: nil)
+            ch.title = e.title
+            if todo.contains(where: { $0.id == e.id }) {
+                syncStatus = "\(r.title): „\(e.title)“ (\(done + 1) von \(todo.count))"
+                let start = Double(done) / Double(todo.count)
+                let step = 1 / Double(todo.count)
+                try await fetchFile(audioRemote, to: audioURL(ch), session: session) { [weak self] f in
+                    Task { @MainActor in self?.syncProgress = start + step * f }
+                }
+                ch.audioVersion = audio
+                ch.duration = e.duration ?? ch.duration
+                done += 1
+                syncProgress = Double(done) / Double(todo.count)
+            }
+            if let lyrics = e.lyrics, let url = URL(string: lyrics, relativeTo: base)?.absoluteURL {
+                if ch.lyricsVersion != lyrics || !FileManager.default.fileExists(atPath: lyricsURL(ch).path) {
+                    let (json, resp) = try await session.data(from: url)
+                    guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw SyncError.badResponse }
+                    try json.write(to: lyricsURL(ch), options: .atomic)
+                    ch.lyricsVersion = lyrics
+                    lyricsCache[ch.id] = nil
+                }
+            } else {
+                try? FileManager.default.removeItem(at: lyricsURL(ch))
+                ch.lyricsVersion = nil
+                lyricsCache[ch.id] = nil
+            }
+            if let d = lyrics(for: ch)?.duration, d > 0 { ch.duration = d }
+            result.append(ch)
+        }
+
+        let keep = Set(result.map(\.id))
+        for old in existing?.chapters ?? [] where !keep.contains(old.id) {
+            try? FileManager.default.removeItem(at: audioURL(old))
+            try? FileManager.default.removeItem(at: lyricsURL(old))
+            lyricsCache[old.id] = nil
+        }
+        let updated = Podcast(id: r.id, title: r.title, chapters: result)
+        if let i = podcasts.firstIndex(where: { $0.id == r.id }) {
+            podcasts[i] = updated
+        } else {
+            podcasts.append(updated)
+        }
+        if selected == nil { selectedID = r.id }
+        saveManifest()
+        return done
+    }
+
+    private func fetchFile(_ url: URL, to target: URL, session: URLSession, progress: @escaping @Sendable (Double) -> Void) async throws {
         let observer = DownloadProgress(progress)
         let (tmp, response) = try await session.download(from: url, delegate: observer)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SyncError.badResponse }
