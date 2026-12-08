@@ -2,7 +2,7 @@
 
 iPhone-App zum Podcast-Vertoner. Sie lädt die vertonten Kapitel einmal über das WLAN vom Mac und spielt sie danach komplett offline ab.
 
-- Mitlaufendes Manuskript wie die Lyrics in Apple Music: der aktuelle Beitrag ist hervorgehoben, der aktuelle Satz darin hell, die Ansicht scrollt mit. Tippen auf einen Beitrag springt dorthin. Schriftgröße oben rechts.
+- Mitlaufendes Manuskript wie die Lyrics in Apple Music: der aktuelle Beitrag ist hervorgehoben, jeder Satz steht in einer eigenen Zeile, der aktuelle ist hell, die Ansicht scrollt mit. Tippen auf eine Zeile springt genau dorthin. Schriftgröße oben rechts in fünf festen Stufen.
 - Player: Play in der Mitte, daneben ±5 s, dann ±15 s, außen Kapitel zurück/vor.
 - Tempo-Regler von 0,5× bis 2,5× (Tonhöhe bleibt gleich), Tippen auf die Zahl setzt auf 1,0× zurück.
 - Position pro Kapitel wird gespeichert. Springt man in ein anderes Kapitel und wieder zurück, geht es am Anfang der Zeile weiter, an der man war.

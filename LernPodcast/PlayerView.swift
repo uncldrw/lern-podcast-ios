@@ -4,13 +4,23 @@ struct PlayerView: View {
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("lyricsSize") private var fontSize: Double = 26
+    @AppStorage("lyricsStep") private var sizeStep: Int = 2
+
+    static let sizes: [(name: String, points: Double)] = [
+        ("Sehr klein", 18), ("Klein", 22), ("Mittel", 26), ("Groß", 31), ("Sehr groß", 37)
+    ]
+
+    @State private var showSizes = false
+
+    private var step: Int { min(max(sizeStep, 0), Self.sizes.count - 1) }
+    private var fontSize: Double { Self.sizes[step].points }
 
     var body: some View {
         ZStack {
             Theme.bg.ignoresSafeArea()
             VStack(spacing: 0) {
                 top
+                if showSizes { sizePicker }
                 if let lyrics = player.lyrics {
                     LyricsView(lyrics: lyrics, position: player.position, fontSize: fontSize) { player.seek(to: $0) }
                 } else {
@@ -43,30 +53,61 @@ struct PlayerView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            HStack(spacing: 0) {
-                sizeButton("textformat.size.smaller", -2)
-                Rectangle().fill(Theme.line).frame(width: 1, height: 18)
-                sizeButton("textformat.size.larger", 2)
-            }
-            .background(Capsule().fill(Theme.surface))
+            sizeMenu
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 4)
     }
 
-    private func sizeButton(_ symbol: String, _ delta: Double) -> some View {
+    private var sizeMenu: some View {
         Button {
-            fontSize = min(44, max(16, fontSize + delta))
+            withAnimation(.easeOut(duration: 0.2)) { showSizes.toggle() }
         } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Theme.ink)
-                .frame(width: 40, height: 34)
-                .contentShape(Rectangle())
+            HStack(spacing: 5) {
+                Image(systemName: "textformat.size")
+                    .font(.system(size: 14, weight: .semibold))
+                HStack(spacing: 3) {
+                    ForEach(Self.sizes.indices, id: \.self) { i in
+                        Circle()
+                            .fill(i == step ? Theme.accent : Theme.line)
+                            .frame(width: 5, height: 5)
+                    }
+                }
+            }
+            .foregroundStyle(Theme.ink)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(Capsule().fill(Theme.surface))
+            .contentShape(Capsule())
         }
         .buttonStyle(PressableStyle())
-        .accessibilityLabel(delta > 0 ? "Schrift größer" : "Schrift kleiner")
+        .accessibilityLabel("Schriftgröße: \(Self.sizes[step].name)")
+    }
+
+    private var sizePicker: some View {
+        HStack(spacing: 6) {
+            ForEach(Self.sizes.indices, id: \.self) { i in
+                Button {
+                    sizeStep = i
+                    withAnimation(.easeOut(duration: 0.2)) { showSizes = false }
+                } label: {
+                    Text("A")
+                        .font(.system(size: 12 + CGFloat(i) * 3.5, weight: .bold))
+                        .foregroundStyle(i == step ? Theme.onAccent : Theme.ink)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(i == step ? Theme.accent : Theme.surface))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel(Self.sizes[i].name)
+                .accessibilityAddTraits(i == step ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     private var noLyrics: some View {
@@ -169,12 +210,11 @@ struct LyricsView: View {
                 VStack(alignment: .leading, spacing: fontSize * 0.75) {
                     Color.clear.frame(height: 120)
                     ForEach(lyrics.turns) { turn in
-                        TurnView(turn: turn, active: position?.turn == turn.id, segment: position?.turn == turn.id ? position?.segment : nil, fontSize: fontSize)
-                            .id(turn.id)
-                            .onTapGesture {
-                                holdUntil = .distantPast
-                                seek(turn.start)
-                            }
+                        TurnView(turn: turn, active: position?.turn == turn.id, segment: position?.turn == turn.id ? position?.segment : nil, fontSize: fontSize) { t in
+                            holdUntil = .distantPast
+                            seek(t)
+                        }
+                        .id(turn.id)
                     }
                     Color.clear.frame(height: 360)
                 }
@@ -216,6 +256,7 @@ struct TurnView: View {
     let active: Bool
     let segment: Int?
     let fontSize: Double
+    let seek: (Double) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: fontSize * 0.2) {
@@ -231,22 +272,24 @@ struct TurnView: View {
                 .font(.system(size: max(11, fontSize * 0.42), weight: .semibold))
                 .foregroundStyle(turn.speaker == "Maya" ? Theme.accent : Theme.muted)
             }
-            text
-                .font(.system(size: fontSize, weight: .bold))
-                .lineSpacing(fontSize * 0.12)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: fontSize * 0.3) {
+                ForEach(turn.segments) { s in
+                    Text(verbatim: s.text)
+                        .font(.system(size: fontSize, weight: .bold))
+                        .lineSpacing(fontSize * 0.12)
+                        .foregroundStyle(Theme.ink.opacity(active && (segment ?? 0) < s.id ? 0.45 : 1))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { seek(s.start) }
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityHint("Springt zu diesem Satz")
+                }
+            }
         }
         .opacity(active ? 1 : 0.28)
         .scaleEffect(active ? 1.0 : 0.985, anchor: .leading)
         .animation(.easeInOut(duration: 0.35), value: active)
-        .contentShape(Rectangle())
-    }
-
-    private var text: Text {
-        turn.segments.reduce(Text(verbatim: "")) { acc, s in
-            let dim = active && (segment ?? 0) < s.id
-            let piece = Text(verbatim: s.text + " ").foregroundStyle(Theme.ink.opacity(dim ? 0.45 : 1))
-            return Text("\(acc)\(piece)")
-        }
+        .animation(.easeInOut(duration: 0.25), value: segment)
     }
 }
