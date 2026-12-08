@@ -203,6 +203,13 @@ struct LyricsView: View {
     let fontSize: Double
     let seek: (Double) -> Void
     @State private var holdUntil = Date.distantPast
+    @State private var flashed: Int?
+
+    private static let anchor = UnitPoint(x: 0, y: 0.22)
+
+    static func lineID(_ turn: Int, _ segment: Int) -> Int { turn * 1000 + segment }
+
+    private var currentLine: Int? { position.map { Self.lineID($0.turn, $0.segment) } }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -210,13 +217,23 @@ struct LyricsView: View {
                 VStack(alignment: .leading, spacing: fontSize * 0.75) {
                     Color.clear.frame(height: 120)
                     ForEach(lyrics.turns) { turn in
-                        TurnView(turn: turn, active: position?.turn == turn.id, segment: position?.turn == turn.id ? position?.segment : nil, fontSize: fontSize) { t in
-                            holdUntil = .distantPast
-                            seek(t)
+                        TurnView(turn: turn, active: position?.turn == turn.id, segment: position?.turn == turn.id ? position?.segment : nil, fontSize: fontSize, flashed: flashed) { s in
+                            let id = Self.lineID(turn.id, s.id)
+                            holdUntil = Date().addingTimeInterval(0.9)
+                            flashed = id
+                            seek(s.start)
+                            withAnimation(.spring(duration: 0.75, bounce: 0.08)) {
+                                proxy.scrollTo(id, anchor: Self.anchor)
+                            }
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(450))
+                                if flashed == id {
+                                    withAnimation(.easeOut(duration: 0.35)) { flashed = nil }
+                                }
+                            }
                         }
-                        .id(turn.id)
                     }
-                    Color.clear.frame(height: 360)
+                    Color.clear.frame(height: 420)
                 }
                 .padding(.horizontal, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -236,18 +253,38 @@ struct LyricsView: View {
                 }
             }
             .onAppear {
-                if let t = position?.turn { proxy.scrollTo(t, anchor: UnitPoint(x: 0, y: 0.28)) }
+                if let l = currentLine { proxy.scrollTo(l, anchor: Self.anchor) }
             }
-            .onChange(of: position?.turn) { _, t in
-                guard let t, Date() > holdUntil else { return }
-                withAnimation(.spring(duration: 0.6, bounce: 0.1)) {
-                    proxy.scrollTo(t, anchor: UnitPoint(x: 0, y: 0.28))
+            .onChange(of: currentLine) { _, l in
+                guard let l, Date() > holdUntil else { return }
+                withAnimation(.spring(duration: 0.9, bounce: 0.05)) {
+                    proxy.scrollTo(l, anchor: Self.anchor)
                 }
             }
             .onChange(of: fontSize) { _, _ in
-                if let t = position?.turn { proxy.scrollTo(t, anchor: UnitPoint(x: 0, y: 0.28)) }
+                if let l = currentLine { proxy.scrollTo(l, anchor: Self.anchor) }
             }
         }
+    }
+}
+
+struct LineButtonStyle: ButtonStyle {
+    let highlighted: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let on = configuration.isPressed || highlighted
+        configuration.label
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Theme.ink.opacity(on ? 0.09 : 0))
+            )
+            .padding(.horizontal, -10)
+            .padding(.vertical, -6)
+            .scaleEffect(configuration.isPressed ? 0.965 : 1, anchor: .leading)
+            .animation(.spring(duration: 0.25, bounce: 0.3), value: configuration.isPressed)
+            .animation(.easeOut(duration: 0.3), value: highlighted)
     }
 }
 
@@ -256,7 +293,8 @@ struct TurnView: View {
     let active: Bool
     let segment: Int?
     let fontSize: Double
-    let seek: (Double) -> Void
+    let flashed: Int?
+    let tap: (Segment) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: fontSize * 0.2) {
@@ -273,17 +311,19 @@ struct TurnView: View {
                 .foregroundStyle(turn.speaker == "Maya" ? Theme.accent : Theme.muted)
             }
             VStack(alignment: .leading, spacing: fontSize * 0.3) {
-                ForEach(turn.segments) { s in
-                    Text(verbatim: s.text)
-                        .font(.system(size: fontSize, weight: .bold))
-                        .lineSpacing(fontSize * 0.12)
-                        .foregroundStyle(Theme.ink.opacity(active && (segment ?? 0) < s.id ? 0.45 : 1))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .onTapGesture { seek(s.start) }
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityHint("Springt zu diesem Satz")
+                ForEach(turn.segments, id: \.line) { s in
+                    Button { tap(s) } label: {
+                        Text(verbatim: s.text)
+                            .font(.system(size: fontSize, weight: .bold))
+                            .lineSpacing(fontSize * 0.12)
+                            .multilineTextAlignment(.leading)
+                            .foregroundStyle(Theme.ink.opacity(active && (segment ?? 0) < s.id ? 0.45 : 1))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(LineButtonStyle(highlighted: flashed == LyricsView.lineID(turn.id, s.id)))
+                    .accessibilityHint("Springt zu diesem Satz")
                 }
             }
         }

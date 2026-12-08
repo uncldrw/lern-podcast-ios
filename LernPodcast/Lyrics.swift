@@ -18,6 +18,7 @@ struct Segment: Identifiable, Hashable {
     let text: String
     let start: Double
     let end: Double
+    let line: Int
 }
 
 struct Turn: Identifiable, Hashable {
@@ -54,7 +55,7 @@ struct Lyrics {
             var at = line.start
             for sentence in sentences {
                 let d = (line.end - line.start) * Double(sentence.count) / Double(chars)
-                turns[ti].segments.append(Segment(id: turns[ti].segments.count, text: sentence, start: at, end: at + d))
+                turns[ti].segments.append(Segment(id: turns[ti].segments.count, text: sentence, start: at, end: at + d, line: ti * 1000 + turns[ti].segments.count))
                 at += d
             }
         }
