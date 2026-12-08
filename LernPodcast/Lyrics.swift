@@ -50,7 +50,7 @@ struct Lyrics {
                 turns.append(Turn(id: turns.count, speaker: line.speaker, style: line.style, segments: [], showSpeaker: previous != line.speaker))
             }
             let ti = index[line.turn]!
-            let sentences = Lyrics.sentences(Lyrics.clean(line.text))
+            let sentences = Lyrics.sentences(Lyrics.clean(line.text)).flatMap { Lyrics.chunks($0) }
             let chars = max(1, sentences.reduce(0) { $0 + $1.count })
             var at = line.start
             for sentence in sentences {
@@ -59,7 +59,13 @@ struct Lyrics {
                 at += d
             }
         }
-        self.turns = turns.filter { !$0.segments.isEmpty }
+        self.turns = turns.filter { !$0.segments.isEmpty }.enumerated().map { ti, t in
+            var t = t
+            t = Turn(id: ti, speaker: t.speaker, style: t.style, segments: t.segments.enumerated().map { si, s in
+                Segment(id: si, text: s.text, start: s.start, end: s.end, line: ti * 1000 + si)
+            }, showSpeaker: t.showSpeaker)
+            return t
+        }
         self.duration = file.duration
         var flat: [(Int, Int, Double)] = []
         for (ti, t) in self.turns.enumerated() {
@@ -92,6 +98,49 @@ struct Lyrics {
     }
 
     private static let sentenceRegex = try! NSRegularExpression(pattern: "[^.!?…]+(?:[.!?…]+[\"“”‘’»«)]*|$)\\s*")
+
+    private static let clauseRegex = try! NSRegularExpression(pattern: "[^,;:–—]+(?:[,;:–—]+|$)\\s*")
+
+    static func chunks(_ sentence: String, limit: Int = 72) -> [String] {
+        guard sentence.count > limit else { return [sentence] }
+        let ns = sentence as NSString
+        let clauses = clauseRegex.matches(in: sentence, range: NSRange(location: 0, length: ns.length))
+            .map { ns.substring(with: $0.range).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var out: [String] = []
+        var current = ""
+        for c in clauses.flatMap({ byWords($0, limit: limit) }) {
+            if current.isEmpty {
+                current = c
+            } else if current.count + c.count + 1 <= limit || current.count < 20 || c.count < 18 {
+                current += " " + c
+            } else {
+                out.append(current)
+                current = c
+            }
+        }
+        if !current.isEmpty { out.append(current) }
+        return out.isEmpty ? [sentence] : out
+    }
+
+    private static func byWords(_ text: String, limit: Int) -> [String] {
+        guard text.count > limit + 15 else { return [text] }
+        let words = text.split(separator: " ").map(String.init)
+        let parts = Int((Double(text.count) / Double(limit)).rounded(.up))
+        let target = text.count / parts
+        var out: [String] = []
+        var current = ""
+        for w in words {
+            if !current.isEmpty && current.count + w.count + 1 > target && out.count < parts - 1 {
+                out.append(current)
+                current = w
+            } else {
+                current = current.isEmpty ? w : current + " " + w
+            }
+        }
+        if !current.isEmpty { out.append(current) }
+        return out
+    }
 
     static func sentences(_ text: String) -> [String] {
         let ns = text as NSString

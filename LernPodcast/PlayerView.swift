@@ -3,7 +3,6 @@ import SwiftUI
 struct PlayerView: View {
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
-    @Environment(\.dismiss) private var dismiss
     @AppStorage("lyricsStep") private var sizeStep: Int = 2
 
     static let sizes: [(name: String, points: Double)] = [
@@ -16,48 +15,32 @@ struct PlayerView: View {
     private var fontSize: Double { Self.sizes[step].points }
 
     var body: some View {
-        ZStack {
-            Theme.bg.ignoresSafeArea()
-            VStack(spacing: 0) {
-                top
-                if showSizes { sizePicker }
-                if let lyrics = player.lyrics {
-                    LyricsView(lyrics: lyrics, position: player.position, fontSize: fontSize) { player.seek(to: $0) }
-                } else {
-                    noLyrics
-                }
-                controls
+        VStack(spacing: 0) {
+            if showSizes { sizePicker }
+            if let lyrics = player.lyrics {
+                LyricsView(lyrics: lyrics, position: player.position, fontSize: fontSize) { player.seek(to: $0) }
+            } else {
+                noLyrics
             }
+            controls
         }
-        .gesture(
-            DragGesture(minimumDistance: 40)
-                .onEnded { g in
-                    if g.translation.height > 140 && abs(g.translation.width) < 80 && g.startLocation.y < 140 { dismiss() }
-                }
-        )
-    }
-
-    private var top: some View {
-        HStack(spacing: 8) {
-            IconButton(symbol: "chevron.down", size: 18, frame: 40) { dismiss() }
-                .accessibilityLabel("Schließen")
-            VStack(spacing: 2) {
-                Text(player.current?.title ?? "")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(1)
-                if let i = player.index {
-                    Text("Kapitel \(i + 1) von \(player.queue.count)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.muted)
+        .background(Theme.bg)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text(player.current?.title ?? "")
+                        .font(.headline)
+                        .lineLimit(1)
+                    if let i = player.index {
+                        Text("Kapitel \(i + 1) von \(player.queue.count)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
-            .frame(maxWidth: .infinity)
-            sizeMenu
+            ToolbarItem(placement: .topBarTrailing) { sizeMenu }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 4)
     }
 
     private var sizeMenu: some View {
@@ -75,13 +58,12 @@ struct PlayerView: View {
                     }
                 }
             }
-            .foregroundStyle(Theme.ink)
-            .padding(.horizontal, 12)
+            .foregroundStyle(showSizes ? Theme.accent : Theme.ink)
+            .padding(.horizontal, 4)
             .frame(height: 34)
-            .background(Capsule().fill(Theme.surface))
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
         }
-        .buttonStyle(PressableStyle())
+        .buttonStyle(.plain)
         .accessibilityLabel("Schriftgröße: \(Self.sizes[step].name)")
     }
 
@@ -203,19 +185,19 @@ struct LyricsView: View {
     let fontSize: Double
     let seek: (Double) -> Void
     @State private var holdUntil = Date.distantPast
-    @State private var flashed: Int?
+    @State private var flashed: String?
 
-    private static let anchor = UnitPoint(x: 0, y: 0.22)
+    private static let anchor = UnitPoint(x: 0, y: 0.1)
 
-    static func lineID(_ turn: Int, _ segment: Int) -> Int { turn * 1000 + segment }
+    static func lineID(_ turn: Int, _ segment: Int) -> String { "line-\(turn)-\(segment)" }
 
-    private var currentLine: Int? { position.map { Self.lineID($0.turn, $0.segment) } }
+    private var currentLine: String? { position.map { Self.lineID($0.turn, $0.segment) } }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: fontSize * 0.75) {
-                    Color.clear.frame(height: 120)
+                VStack(alignment: .leading, spacing: fontSize * 0.9) {
+                    Color.clear.frame(height: 40)
                     ForEach(lyrics.turns) { turn in
                         TurnView(turn: turn, active: position?.turn == turn.id, segment: position?.turn == turn.id ? position?.segment : nil, fontSize: fontSize, flashed: flashed) { s in
                             let id = Self.lineID(turn.id, s.id)
@@ -233,7 +215,7 @@ struct LyricsView: View {
                             }
                         }
                     }
-                    Color.clear.frame(height: 420)
+                    Color.clear.frame(height: 700)
                 }
                 .padding(.horizontal, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -242,7 +224,7 @@ struct LyricsView: View {
             .mask(
                 LinearGradient(stops: [
                     .init(color: .clear, location: 0),
-                    .init(color: .black, location: 0.07),
+                    .init(color: .black, location: 0.04),
                     .init(color: .black, location: 0.88),
                     .init(color: .clear, location: 1)
                 ], startPoint: .top, endPoint: .bottom)
@@ -252,12 +234,13 @@ struct LyricsView: View {
                     holdUntil = Date().addingTimeInterval(4)
                 }
             }
-            .onAppear {
+            .task {
+                try? await Task.sleep(for: .milliseconds(50))
                 if let l = currentLine { proxy.scrollTo(l, anchor: Self.anchor) }
             }
             .onChange(of: currentLine) { _, l in
                 guard let l, Date() > holdUntil else { return }
-                withAnimation(.spring(duration: 0.9, bounce: 0.05)) {
+                withAnimation(.smooth(duration: 0.7)) {
                     proxy.scrollTo(l, anchor: Self.anchor)
                 }
             }
@@ -293,7 +276,7 @@ struct TurnView: View {
     let active: Bool
     let segment: Int?
     let fontSize: Double
-    let flashed: Int?
+    let flashed: String?
     let tap: (Segment) -> Void
 
     var body: some View {
@@ -310,26 +293,24 @@ struct TurnView: View {
                 .font(.system(size: max(11, fontSize * 0.42), weight: .semibold))
                 .foregroundStyle(turn.speaker == "Maya" ? Theme.accent : Theme.muted)
             }
-            VStack(alignment: .leading, spacing: fontSize * 0.3) {
+            VStack(alignment: .leading, spacing: fontSize * 0.55) {
                 ForEach(turn.segments, id: \.line) { s in
                     Button { tap(s) } label: {
                         Text(verbatim: s.text)
                             .font(.system(size: fontSize, weight: .bold))
                             .lineSpacing(fontSize * 0.12)
                             .multilineTextAlignment(.leading)
-                            .foregroundStyle(Theme.ink.opacity(active && (segment ?? 0) < s.id ? 0.45 : 1))
+                            .foregroundStyle(Theme.ink.opacity(segment == s.id ? 1 : 0.28))
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(LineButtonStyle(highlighted: flashed == LyricsView.lineID(turn.id, s.id)))
+                    .id(LyricsView.lineID(turn.id, s.id))
                     .accessibilityHint("Springt zu diesem Satz")
                 }
             }
         }
-        .opacity(active ? 1 : 0.28)
-        .scaleEffect(active ? 1.0 : 0.985, anchor: .leading)
-        .animation(.easeInOut(duration: 0.35), value: active)
-        .animation(.easeInOut(duration: 0.25), value: segment)
+        .animation(.easeInOut(duration: 0.3), value: segment)
     }
 }

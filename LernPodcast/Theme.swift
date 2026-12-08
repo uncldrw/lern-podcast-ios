@@ -2,13 +2,13 @@ import SwiftUI
 import UIKit
 
 enum Theme {
-    static let bg = dynamic(light: 0xF4F2EE, dark: 0x1B1A18)
-    static let surface = dynamic(light: 0xEAE6E0, dark: 0x262422)
-    static let ink = dynamic(light: 0x1D1B18, dark: 0xF3F0EA)
-    static let muted = dynamic(light: 0x6F6A64, dark: 0xA29B92)
-    static let line = dynamic(light: 0xDCD7CF, dark: 0x36332F)
+    static let bg = Color(uiColor: .systemBackground)
+    static let surface = Color(uiColor: .secondarySystemFill)
+    static let ink = Color(uiColor: .label)
+    static let muted = Color(uiColor: .secondaryLabel)
+    static let line = Color(uiColor: .systemFill)
     static let accent = dynamic(light: 0xE0561A, dark: 0xFF8A4C)
-    static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x1B1A18)
+    static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x000000)
     static let danger = dynamic(light: 0xC0281F, dark: 0xFF7A70)
 
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
