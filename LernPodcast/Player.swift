@@ -127,17 +127,6 @@ final class Player {
         load(queue[i - 1], autoplay: isPlaying)
     }
 
-    func stop() {
-        player.pause()
-        player.replaceCurrentItem(with: nil)
-        current = nil
-        lyrics = nil
-        time = 0
-        duration = 0
-        UserDefaults.standard.removeObject(forKey: "current")
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-    }
-
     func savePosition() {
         guard let id = current?.id else { return }
         if time > 1, library.finished.contains(id) { library.setFinished(id, false) }

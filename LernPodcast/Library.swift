@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 
@@ -8,6 +9,7 @@ struct Chapter: Codable, Identifiable, Hashable {
     var duration: Double
     var audioVersion: String
     var lyricsVersion: String?
+    var audioHash: String? = nil
 
     var id: String { "\(podcast)/\(slug)" }
 }
@@ -23,10 +25,12 @@ struct Podcast: Codable, Identifiable, Hashable {
 struct RemotePodcast: Decodable, Identifiable {
     struct Entry: Decodable {
         let id: String
+        var chapter: String? = nil
         let title: String
         let duration: Double?
         let audio: String?
         let lyrics: String?
+        var hash: String? = nil
     }
     let id: String
     let title: String
@@ -70,6 +74,7 @@ final class Library {
     private(set) var syncStatus: String?
     private(set) var syncError: String?
     private(set) var syncProgress: Double = 0
+    private(set) var reloading: String?
 
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var lyricsCache: [String: Lyrics] = [:]
@@ -151,21 +156,6 @@ final class Library {
         return min(1, (positions[chapter.id] ?? 0) / chapter.duration)
     }
 
-    func remove(_ id: String) {
-        guard let p = podcast(id) else { return }
-        try? FileManager.default.removeItem(at: folder(id))
-        for c in p.chapters {
-            positions[c.id] = nil
-            finished.remove(c.id)
-            lyricsCache[c.id] = nil
-        }
-        defaults.set(positions, forKey: "positions")
-        defaults.set(Array(finished), forKey: "finished")
-        podcasts.removeAll { $0.id == id }
-        if selectedID == id { selectedID = podcasts.first?.id }
-        saveManifest()
-    }
-
     private func saveManifest() {
         try? FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
         try? JSONEncoder().encode(podcasts).write(to: Self.manifest, options: .atomic)
@@ -220,29 +210,24 @@ final class Library {
         await run { base, session in
             let list = try await self.fetchList(base, session)
             self.remote = list
-            var targets = list.filter { r in self.podcast(r.id) != nil }
-            if self.podcasts.isEmpty, list.count == 1 { targets = list }
             var loaded = 0
-            for r in targets { loaded += try await self.download(r, base: base, session: session) }
-            let fresh = list.filter { self.podcast($0.id) == nil }.count
-            var parts: [String] = []
-            if list.isEmpty {
-                parts.append("Auf dem Mac ist noch nichts vertont.")
-            } else if !targets.isEmpty {
-                parts.append(loaded == 0 ? "Alles aktuell." : "\(loaded) Kapitel geladen.")
-            }
-            if fresh == 1 { parts.append("1 weitere Version kann unten hinzugefügt werden.") }
-            if fresh > 1 { parts.append("\(fresh) weitere Versionen können unten hinzugefügt werden.") }
-            return parts.joined(separator: " ")
+            for r in list { loaded += try await self.download(r, base: base, session: session) }
+            if list.isEmpty { return "Auf dem Mac ist noch nichts vertont." }
+            return loaded == 0 ? "Alles aktuell." : "Fertig: \(loaded) Kapitel geladen."
         }
     }
 
-    func add(_ id: String) async {
-        guard let r = remote.first(where: { $0.id == id }) else { return }
+    func reload(_ id: String) async {
+        reloading = id
+        defer { reloading = nil }
         await run { base, session in
-            let n = try await self.download(r, base: base, session: session)
-            self.selectedID = r.id
-            return "„\(r.title)“ ist offline verfügbar (\(n) Kapitel geladen)."
+            let list = try await self.fetchList(base, session)
+            self.remote = list
+            guard let r = list.first(where: { $0.id == id }) else {
+                return "Diese Version gibt es am Mac nicht mehr, sie bleibt unverändert auf dem iPhone."
+            }
+            let n = try await self.download(r, base: base, session: session, force: true)
+            return "„\(r.title)“ neu geladen (\(n) Kapitel)."
         }
     }
 
@@ -290,17 +275,23 @@ final class Library {
         return p.playable.isEmpty ? [] : [p]
     }
 
-    private func download(_ r: RemotePodcast, base: URL, session: URLSession) async throws -> Int {
+    private func download(_ r: RemotePodcast, base: URL, session: URLSession, force: Bool = false) async throws -> Int {
         try FileManager.default.createDirectory(at: folder(r.id), withIntermediateDirectories: true)
         let existing = podcast(r.id)
         func local(_ slug: String) -> Chapter? { existing?.chapters.first { $0.slug == slug } }
         let entries = r.playable
         func slug(_ e: RemotePodcast.Entry) -> String {
-            e.id.hasPrefix(r.id + ".") ? String(e.id.dropFirst(r.id.count + 1)) : e.id
+            if let c = e.chapter, !c.isEmpty { return c }
+            return e.id.hasPrefix(r.id + ".") ? String(e.id.dropFirst(r.id.count + 1)) : e.id
         }
-        let todo = entries.filter { e in
-            guard let l = local(slug(e)) else { return true }
-            return l.audioVersion != e.audio || !FileManager.default.fileExists(atPath: audioURL(l).path)
+        var todo: [String] = []
+        for e in entries {
+            guard let l = local(slug(e)), FileManager.default.fileExists(atPath: audioURL(l).path), !force else {
+                todo.append(e.id)
+                continue
+            }
+            if l.audioVersion == e.audio { continue }
+            if try await !sameAudio(l, e, base: base, session: session) { todo.append(e.id) }
         }
         var result: [Chapter] = []
         var done = 0
@@ -312,7 +303,7 @@ final class Library {
             }
             var ch = local(slug(e)) ?? Chapter(podcast: r.id, slug: slug(e), title: e.title, duration: e.duration ?? 0, audioVersion: "", lyricsVersion: nil)
             ch.title = e.title
-            if todo.contains(where: { $0.id == e.id }) {
+            if todo.contains(e.id) {
                 syncStatus = "\(r.title): „\(e.title)“ (\(done + 1) von \(todo.count))"
                 let start = Double(done) / Double(todo.count)
                 let step = 1 / Double(todo.count)
@@ -320,12 +311,16 @@ final class Library {
                     Task { @MainActor in self?.syncProgress = start + step * f }
                 }
                 ch.audioVersion = audio
+                ch.audioHash = e.hash ?? Self.sha256(audioURL(ch))
                 ch.duration = e.duration ?? ch.duration
                 done += 1
                 syncProgress = Double(done) / Double(todo.count)
+            } else if ch.audioVersion != audio {
+                ch.audioVersion = audio
+                if let h = e.hash { ch.audioHash = h }
             }
             if let lyrics = e.lyrics, let url = URL(string: lyrics, relativeTo: base)?.absoluteURL {
-                if ch.lyricsVersion != lyrics || !FileManager.default.fileExists(atPath: lyricsURL(ch).path) {
+                if force || ch.lyricsVersion != lyrics || !FileManager.default.fileExists(atPath: lyricsURL(ch).path) {
                     let (json, resp) = try await session.data(from: url)
                     guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw SyncError.badResponse }
                     try json.write(to: lyricsURL(ch), options: .atomic)
@@ -356,6 +351,29 @@ final class Library {
         if selected == nil { selectedID = r.id }
         saveManifest()
         return done
+    }
+
+    private func sameAudio(_ l: Chapter, _ e: RemotePodcast.Entry, base: URL, session: URLSession) async throws -> Bool {
+        if let remoteHash = e.hash?.lowercased() {
+            let mine = l.audioHash ?? Self.sha256(audioURL(l))
+            return mine?.lowercased() == remoteHash
+        }
+        guard let audio = e.audio, let url = URL(string: audio, relativeTo: base)?.absoluteURL else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        guard let (_, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              http.expectedContentLength > 0,
+              let size = (try? FileManager.default.attributesOfItem(atPath: audioURL(l).path)[.size]) as? NSNumber else { return false }
+        return size.int64Value == http.expectedContentLength
+    }
+
+    nonisolated private static func sha256(_ url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private func fetchFile(_ url: URL, to target: URL, session: URLSession, progress: @escaping @Sendable (Double) -> Void) async throws {

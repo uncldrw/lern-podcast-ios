@@ -2,9 +2,7 @@ import SwiftUI
 
 struct SyncView: View {
     @Environment(Library.self) private var library
-    @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
-    @State private var deleting: Podcast?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -95,7 +93,7 @@ struct SyncView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Danach brauchst du den Mac nicht mehr. Die Kapitel liegen auf dem iPhone und laufen offline. Synchronisieren aktualisiert alle Versionen, die schon auf dem iPhone sind; schon geladene Kapitel werden übersprungen. Neue Versionen vom Mac fügst du in der Liste hinzu, ältere bleiben erhalten.")
+                    Text("Danach brauchst du den Mac nicht mehr. Die Kapitel liegen auf dem iPhone und laufen offline. Synchronisieren holt alle Versionen vom Mac und lädt nur, was fehlt oder sich wirklich geändert hat. Mit „Neu laden“ holst du eine Version komplett neu, etwa wenn etwas nicht stimmt. Erstellt und verwaltet wird alles am Mac.")
                     if let last = library.lastSync {
                         Text("Zuletzt synchronisiert: \(last.formatted(date: .abbreviated, time: .shortened))")
                     }
@@ -107,22 +105,13 @@ struct SyncView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Theme.bg)
-        .onChange(of: library.syncing) { was, now in
-            if was && !now && library.syncError == nil && !library.chapters.isEmpty
-                && library.remote.allSatisfy({ library.podcast($0.id) != nil }) {
-                Task {
-                    try? await Task.sleep(for: .seconds(1.2))
-                    dismiss()
-                }
-            }
-        }
     }
 
     private struct Row: Identifiable {
         let id: String
         let title: String
         let detail: String
-        let local: Podcast?
+        let local: Bool
         let onMac: Bool
     }
 
@@ -130,10 +119,10 @@ struct SyncView: View {
         var out: [Row] = []
         for r in library.remote {
             let l = library.podcast(r.id)
-            out.append(Row(id: r.id, title: r.title, detail: "\(r.playable.count) Kapitel · \(Int((r.duration / 60).rounded())) Min.", local: l, onMac: true))
+            out.append(Row(id: r.id, title: r.title, detail: "\(r.playable.count) Kapitel · \(Int((r.duration / 60).rounded())) Min.", local: l != nil, onMac: true))
         }
         for p in library.podcasts where !out.contains(where: { $0.id == p.id }) {
-            out.append(Row(id: p.id, title: p.title, detail: "\(p.chapters.count) Kapitel · \(Int((p.duration / 60).rounded())) Min.", local: p, onMac: false))
+            out.append(Row(id: p.id, title: p.title, detail: "\(p.chapters.count) Kapitel · \(Int((p.duration / 60).rounded())) Min.", local: true, onMac: library.remote.isEmpty))
         }
         return out
     }
@@ -150,29 +139,38 @@ struct SyncView: View {
                             Text(row.title)
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(Theme.ink)
-                            Text(row.local == nil ? row.detail : (row.onMac ? "\(row.detail) · auf dem iPhone" : "\(row.detail) · nur auf dem iPhone"))
+                            Text(!row.local ? "\(row.detail) · wird beim Synchronisieren geladen" : (row.onMac ? "\(row.detail) · auf dem iPhone" : "\(row.detail) · nur noch auf dem iPhone"))
                                 .font(.system(size: 13))
                                 .foregroundStyle(Theme.muted)
                         }
                         Spacer(minLength: 0)
-                        if let local = row.local {
-                            IconButton(symbol: "trash", size: 15, frame: 36) { deleting = local }
-                                .foregroundStyle(Theme.muted)
-                                .accessibilityLabel("Vom iPhone löschen")
-                        } else {
+                        if row.local && row.onMac && !library.remote.isEmpty {
                             Button {
-                                Task { await library.add(row.id) }
+                                Task { await library.reload(row.id) }
                             } label: {
-                                Text("Hinzufügen")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(Theme.onAccent)
-                                    .padding(.horizontal, 14)
-                                    .frame(height: 34)
-                                    .background(Capsule().fill(Theme.accent))
+                                HStack(spacing: 6) {
+                                    if library.reloading == row.id {
+                                        ProgressView().controlSize(.small).tint(Theme.ink)
+                                    } else {
+                                        Image(systemName: "arrow.clockwise")
+                                            .font(.system(size: 13, weight: .bold))
+                                    }
+                                    Text("Neu laden")
+                                        .font(.system(size: 14, weight: .semibold))
+                                }
+                                .foregroundStyle(Theme.ink)
+                                .padding(.horizontal, 12)
+                                .frame(height: 34)
+                                .background(Capsule().fill(Theme.bg))
                             }
                             .buttonStyle(PressableStyle())
                             .disabled(library.syncing)
-                            .opacity(library.syncing ? 0.5 : 1)
+                            .opacity(library.syncing && library.reloading != row.id ? 0.4 : 1)
+                            .accessibilityLabel("\(row.title) komplett neu laden")
+                        } else {
+                            Image(systemName: row.local ? "checkmark.circle.fill" : "circle.dashed")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(row.local ? Theme.accent : Theme.muted)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -183,21 +181,6 @@ struct SyncView: View {
                 }
             }
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.surface))
-        }
-        .confirmationDialog(
-            "„\(deleting?.title ?? "")“ vom iPhone löschen?",
-            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Löschen", role: .destructive) {
-                guard let p = deleting else { return }
-                if player.current?.podcast == p.id { player.stop() }
-                library.remove(p.id)
-                deleting = nil
-            }
-            Button("Abbrechen", role: .cancel) { deleting = nil }
-        } message: {
-            Text("Audio, Manuskript und Hörfortschritt dieser Version werden entfernt.")
         }
     }
 

@@ -5,7 +5,6 @@ struct LibraryView: View {
     @Environment(Player.self) private var player
     @State private var showPlayer = false
     @State private var showSync = false
-    @State private var deleting: Podcast?
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -38,21 +37,6 @@ struct LibraryView: View {
         .onAppear {
             if library.chapters.isEmpty { showSync = true }
         }
-        .confirmationDialog(
-            "„\(deleting?.title ?? "")“ vom iPhone löschen?",
-            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Löschen", role: .destructive) {
-                guard let p = deleting else { return }
-                if player.current?.podcast == p.id { player.stop() }
-                library.remove(p.id)
-                deleting = nil
-            }
-            Button("Abbrechen", role: .cancel) { deleting = nil }
-        } message: {
-            Text("Audio, Manuskript und Hörfortschritt dieser Version werden entfernt. Du kannst sie später erneut vom Mac laden.")
-        }
     }
 
     private var switcher: some View {
@@ -76,11 +60,6 @@ struct LibraryView: View {
                         .background(Capsule().fill(on ? Theme.accent : Theme.surface))
                     }
                     .buttonStyle(PressableStyle())
-                    .contextMenu {
-                        Button(role: .destructive) { deleting = p } label: {
-                            Label("Vom iPhone löschen", systemImage: "trash")
-                        }
-                    }
                 }
             }
             .padding(.horizontal, 20)
